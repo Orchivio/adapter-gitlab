@@ -370,3 +370,38 @@ func TestPollStopsPagingMergeRequestsAtOlderOnes(t *testing.T) {
 		}
 	}
 }
+
+func TestPollCursorsAreSeparatePerCredential(t *testing.T) {
+	f := newPollFake(t, "["+ourMR+"]", map[string]string{"7": humanNote(104, "hi", recent)})
+	s := newServer(t, f.URL)
+	tenantA := []*pb.Credential{groupCredential(t, "g", fakeToken)}
+	tenantB := []*pb.Credential{groupCredential(t, "g", "glpat-other-tenant")} // same bot user and repo
+
+	first := streamCyclesWith(t, s, tenantA, []string{"g/p"}, 1)
+	second := streamCyclesWith(t, s, tenantB, []string{"g/p"}, 1)
+
+	if len(first) != 1 || len(second) != 1 {
+		t.Fatalf("events A = %v, B = %v; want the note in both tenants' streams", externalIDs(first), externalIDs(second))
+	}
+}
+
+func TestPollPrunesCursorsOfEndedStreams(t *testing.T) {
+	f := newPollFake(t, "["+ourMR+"]", nil)
+	s := newServer(t, f.URL)
+	c, err := s.connectionFor([]*pb.Credential{groupCredential(t, "g", fakeToken)}, "g/p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	noop := func(*pb.CodeHostEvent) error { return nil }
+	if err := s.poll(t.Context(), target{"g/p", c, true}, nil, fixedNow, noop); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.poll(t.Context(), target{"g/q", c, true}, nil, fixedNow.Add(cursorTTL+time.Minute), noop); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(s.cursors) != 1 {
+		t.Fatalf("cursors = %v; want only g/q after g/p went unpolled for longer than %v", s.cursors, cursorTTL)
+	}
+}

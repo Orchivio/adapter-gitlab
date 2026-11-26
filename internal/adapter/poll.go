@@ -2,6 +2,7 @@ package adapter
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -24,17 +25,26 @@ const (
 	branchPrefix = "orchivio/"
 	pageSize     = 100
 	maxPage      = 50 // stops a misbehaving server from paging forever
+	// cursorTTL drops the read state of a repo no stream polled for this long;
+	// a stream that reconnects sooner resumes where the old one stopped.
+	cursorTTL = time.Hour
 )
 
-// cursorKey keeps read state per connection bot and repo.
+// cursorKey keeps read state per connection and repo. The connection is
+// named by a hash of its credential: tenants may share a bot user, and must
+// not share what they have seen.
 type cursorKey struct {
-	bot  int64
+	cred [sha256.Size]byte
 	repo string
 }
 
+func newCursorKey(c conn, repo string) cursorKey {
+	return cursorKey{sha256.Sum256([]byte(c.cred.Token + "\x00" + c.cred.Path)), repo}
+}
+
 type pollCursor struct {
-	started, watermark time.Time
-	seen               map[string]time.Time
+	started, watermark, polled time.Time
+	seen                       map[string]time.Time
 }
 
 type mergeRequest struct {
@@ -121,12 +131,18 @@ func (s *Server) StreamEvents(req *pb.StreamCodeHostEventsRequest, stream pb.Cod
 // 401 with a single connection, ends the stream.
 func (s *Server) poll(ctx context.Context, t target, bots map[int64]bool, now time.Time, send func(*pb.CodeHostEvent) error) error {
 	s.mu.Lock()
-	key := cursorKey{t.conn.cred.BotID, t.repo}
+	for k, c := range s.cursors {
+		if c.polled.Before(now.Add(-cursorTTL)) {
+			delete(s.cursors, k)
+		}
+	}
+	key := newCursorKey(t.conn, t.repo)
 	cur := s.cursors[key]
 	if cur == nil {
 		cur = &pollCursor{started: now, watermark: now, seen: make(map[string]time.Time)}
 		s.cursors[key] = cur
 	}
+	cur.polled = now
 	window := cur.watermark.Add(-overlap)
 	if cur.started.After(window) {
 		window = cur.started
@@ -145,18 +161,21 @@ func (s *Server) poll(ctx context.Context, t target, bots map[int64]bool, now ti
 	}
 	for _, item := range events {
 		id := item.event.GetExternalId()
-		s.mu.Lock()
+		s.mu.Lock() // claim before sending, so a parallel stream of the same repo cannot send it too
 		_, seen := cur.seen[id]
+		if !seen {
+			cur.seen[id] = item.at
+		}
 		s.mu.Unlock()
 		if seen {
 			continue
 		}
 		if err := send(item.event); err != nil {
+			s.mu.Lock()
+			delete(cur.seen, id) // not delivered: the next poll sends it again
+			s.mu.Unlock()
 			return err
 		}
-		s.mu.Lock()
-		cur.seen[id] = item.at
-		s.mu.Unlock()
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
