@@ -134,3 +134,44 @@ func TestGitLabWebhookInvalidJSONIsInvalidArgument(t *testing.T) {
 		t.Fatalf("HandleWebhook = %v; want InvalidArgument", err)
 	}
 }
+
+func TestGitLabWebhookMentionUsesCoveringConnectionsBot(t *testing.T) {
+	s := newServer(t, "https://gitlab.example.test")
+	group := groupCredential(t, "g", fakeToken)
+	project := credentialOf(t, credential{Path: "g/p", ID: 42, Kind: "project", Token: "glpat-other", BotID: 8, BotUsername: "project-bot"})
+	body := strings.Replace(string(validHook()), "@orchivio-bot", "@project-bot", 1)
+	req := &pb.HandleWebhookRequest{Credential: group, Credentials: []*pb.Credential{group, project}, Secret: webhookSecret,
+		Headers: map[string]string{"x-gitlab-token": webhookSecret}, Body: []byte(body)}
+
+	resp, err := s.HandleWebhook(t.Context(), req)
+
+	if err != nil || len(resp.GetEvents()) != 1 || !resp.GetEvents()[0].GetMentionsBot() {
+		t.Fatalf("note on g/p mentioning the g/p bot via the group hook = %v, %v; want MentionsBot", resp, err)
+	}
+}
+
+func TestGitLabWebhookSkipsMalformedSiblingCredential(t *testing.T) {
+	s := newServer(t, "https://gitlab.example.test")
+	group := groupCredential(t, "g", fakeToken)
+	req := &pb.HandleWebhookRequest{Credential: group, Credentials: []*pb.Credential{group, {Data: []byte("{")}},
+		Secret: webhookSecret, Headers: map[string]string{"x-gitlab-token": webhookSecret}, Body: validHook()}
+
+	resp, err := s.HandleWebhook(t.Context(), req)
+
+	if err != nil || len(resp.GetEvents()) != 1 || !resp.GetEvents()[0].GetMentionsBot() {
+		t.Fatalf("delivery with a malformed sibling = %v, %v; want the event", resp, err)
+	}
+}
+
+func TestGitLabWebhookMalformedReceivingCredentialIsInvalidArgument(t *testing.T) {
+	s := newServer(t, "https://gitlab.example.test")
+	group := groupCredential(t, "g", fakeToken)
+	req := &pb.HandleWebhookRequest{Credential: &pb.Credential{Data: []byte("{")}, Credentials: []*pb.Credential{group},
+		Secret: webhookSecret, Headers: map[string]string{"x-gitlab-token": webhookSecret}, Body: validHook()}
+
+	_, err := s.HandleWebhook(t.Context(), req)
+
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("HandleWebhook = %v; want InvalidArgument", err)
+	}
+}
