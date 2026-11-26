@@ -22,7 +22,7 @@ func gitlabConnectFake(t *testing.T, accessLevel int) *httptest.Server {
 }
 
 // gitlabConnectFakeWithScopes is gitlabConnectFake whose token reports scopes
-// (a JSON array) at /personal_access_tokens/self; "" answers 404.
+// (a JSON array) at /personal_access_tokens/self; "" answers 404, "403" 403.
 func gitlabConnectFakeWithScopes(t *testing.T, accessLevel int, scopes string) *httptest.Server {
 	t.Helper()
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -43,8 +43,12 @@ func gitlabConnectFakeWithScopes(t *testing.T, accessLevel int, scopes string) *
 		case "/api/v4/groups/9/members/all/5", "/api/v4/projects/42/members/all/5":
 			fmt.Fprintf(w, `{"id":5,"access_level":%d}`, accessLevel)
 		case "/api/v4/personal_access_tokens/self":
-			if scopes == "" {
+			switch scopes {
+			case "":
 				http.NotFound(w, r)
+				return
+			case "403":
+				w.WriteHeader(http.StatusForbidden)
 				return
 			}
 			fmt.Fprintf(w, `{"id":77,"scopes":%s}`, scopes)
@@ -173,5 +177,15 @@ func TestConnectSkipsScopeCheckWithoutEndpoint(t *testing.T) {
 
 	if err != nil || resp.GetExternalId() != "group:9" {
 		t.Fatalf("CompleteConnect = %v, %v", resp, err)
+	}
+}
+
+func TestConnectScopeEndpointForbiddenMeansNoAPIScope(t *testing.T) {
+	s := newServer(t, gitlabConnectFakeWithScopes(t, 40, "403").URL)
+
+	_, err := connect(t, s, "g", fakeToken)
+
+	if status.Code(err) != codes.InvalidArgument || status.Convert(err).Message() != "field token: api scope required" {
+		t.Fatalf("CompleteConnect = %v; want InvalidArgument api scope required", err)
 	}
 }

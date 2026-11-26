@@ -156,16 +156,17 @@ func (s *Server) CompleteConnect(ctx context.Context, req *pb.CompleteConnectReq
 // checkAPIScope refuses a token without the api scope. Personal, group and
 // project access tokens report their scopes at /personal_access_tokens/self
 // on recent GitLab; where that endpoint is missing (404) the check is skipped.
+// A 403 there means the token lacks the scope to read itself, which api grants.
 func (c conn) checkAPIScope(ctx context.Context) error {
 	var self struct{ Scopes []string }
 	err := c.request(ctx, http.MethodGet, "/personal_access_tokens/self", nil, nil, &self)
 	switch {
 	case errors.Is(err, apiError(http.StatusNotFound)):
 		return nil
+	case errors.Is(err, apiError(http.StatusForbidden)), err == nil && !slices.Contains(self.Scopes, "api"):
+		return status.Error(codes.InvalidArgument, "field token: api scope required")
 	case err != nil:
 		return grpcError(err)
-	case !slices.Contains(self.Scopes, "api"):
-		return status.Error(codes.InvalidArgument, "field token: api scope required")
 	}
 	return nil
 }
