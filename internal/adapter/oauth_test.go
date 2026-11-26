@@ -251,3 +251,49 @@ func TestGitLabFormCredentialStillWorks(t *testing.T) {
 		t.Errorf("RefreshCredential = %v, %v", refreshed, refreshErr)
 	}
 }
+
+func TestGitLabOAuthRefreshWithoutConfigIsUnavailable(t *testing.T) {
+	s := newServer(t, newOAuthFake(t).URL) // restarted without GITLAB_CLIENT_ID
+	cred := credentialOf(t, credential{Auth: "oauth", Access: "access-1", Refresh: "refresh-1", BotID: 5, BotUsername: "orchivio-bot"})
+
+	_, err := s.RefreshCredential(t.Context(), &pb.RefreshCredentialRequest{Credential: cred})
+
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("RefreshCredential = %v; want Unavailable", err)
+	}
+}
+
+func TestGitLabOAuthCompleteWithoutClientIDIsFailedPrecondition(t *testing.T) {
+	s := newServer(t, newOAuthFake(t).URL)
+
+	_, err := completeOAuth(t, s, "the-code")
+
+	if status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("CompleteConnect = %v; want FailedPrecondition", err)
+	}
+}
+
+func TestGitLabOAuthCompleteRequiresState(t *testing.T) {
+	s := newOAuthServer(t, newOAuthFake(t).URL)
+
+	_, err := s.CompleteConnect(t.Context(), &pb.CompleteConnectRequest{RedirectUri: redirectURI, Query: map[string]string{"code": "the-code"}})
+
+	if status.Code(err) != codes.InvalidArgument || !strings.Contains(err.Error(), "state") {
+		t.Fatalf("CompleteConnect = %v; want InvalidArgument state", err)
+	}
+}
+
+func TestGitLabOAuthMissingExpiresInDefaultsToTwoHours(t *testing.T) {
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"access_token":"access-2","refresh_token":"refresh-2"}`)
+	}))
+	t.Cleanup(fake.Close)
+	s := newOAuthServer(t, fake.URL)
+	cred := credentialOf(t, credential{Auth: "oauth", Access: "access-1", Refresh: "refresh-1", BotID: 5, BotUsername: "orchivio-bot"})
+
+	got, err := s.RefreshCredential(t.Context(), &pb.RefreshCredentialRequest{Credential: cred})
+
+	if err != nil || !got.GetRefreshAfter().AsTime().Equal(fixedNow.Add(110*time.Minute)) {
+		t.Fatalf("RefreshCredential = %v, %v", got, err)
+	}
+}

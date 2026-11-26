@@ -21,6 +21,9 @@ const (
 	oauthScope = "api"
 	// refreshMargin renews the 2 h access token well before it expires.
 	refreshMargin = 10 * time.Minute
+	// defaultTokenLife applies when the token response omits expires_in
+	// (GitLab access tokens live 2 h), so refresh_after is always set.
+	defaultTokenLife = 2 * time.Hour
 )
 
 func (s *Server) oauthEnabled() bool { return s.clientID != "" && s.clientSecret != "" }
@@ -53,6 +56,9 @@ func (s *Server) completeOAuth(ctx context.Context, req *pb.CompleteConnectReque
 	code := req.GetQuery()["code"]
 	if code == "" {
 		return nil, status.Error(codes.InvalidArgument, "authorization code missing (consent denied?)")
+	}
+	if req.GetQuery()["state"] == "" { // the orchestrator checked it; refuse a callback without one anyway
+		return nil, status.Error(codes.InvalidArgument, "state missing")
 	}
 	cred, err := s.token(ctx, url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {req.GetRedirectUri()}})
 	if err != nil {
@@ -93,8 +99,11 @@ func (s *Server) RefreshCredential(ctx context.Context, req *pb.RefreshCredentia
 	if old.Auth != authOAuth {
 		return req.GetCredential(), nil
 	}
-	if old.Refresh == "" || !s.oauthEnabled() {
-		return nil, status.Error(codes.Unauthenticated, "GitLab OAuth credential cannot be refreshed")
+	if old.Refresh == "" {
+		return nil, status.Error(codes.Unauthenticated, "GitLab OAuth credential has no refresh token")
+	}
+	if !s.oauthEnabled() { // operator config lost: retry later, do not force re-consent
+		return nil, status.Error(codes.Unavailable, "GitLab OAuth is not configured; cannot refresh")
 	}
 	next, err := s.token(ctx, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {old.Refresh}})
 	if err != nil {
@@ -150,11 +159,11 @@ func (s *Server) token(ctx context.Context, form url.Values) (credential, error)
 	case decodeErr != nil || body.AccessToken == "":
 		return credential{}, status.Error(codes.Unavailable, "GitLab token response without access_token")
 	}
-	cred := credential{Auth: authOAuth, Access: body.AccessToken, Refresh: body.RefreshToken}
+	life := defaultTokenLife
 	if body.ExpiresIn > 0 {
-		cred.Expiry = issued.Add(time.Duration(body.ExpiresIn) * time.Second)
+		life = time.Duration(body.ExpiresIn) * time.Second
 	}
-	return cred, nil
+	return credential{Auth: authOAuth, Access: body.AccessToken, Refresh: body.RefreshToken, Expiry: issued.Add(life)}, nil
 }
 
 // oauthCode keeps only a well-formed OAuth error code (RFC 6749: [a-z_]).

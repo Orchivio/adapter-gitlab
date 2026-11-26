@@ -25,7 +25,9 @@ Tenants connect by form or, when the OAuth application is configured, by OAuth. 
 
 ### OAuth
 
-With `GITLAB_CLIENT_ID` and a resolvable `GITLAB_CLIENT_SECRET_REF`, `GetCapabilities` reports `supports_oauth_connect`; otherwise `BeginConnect` is `FAILED_PRECONDITION`. `BeginConnect` returns `/oauth/authorize` with scope `api`. `CompleteConnect` with the callback query trades the code at `/oauth/token`, reads `GET /user` with the Bearer token and returns `external_id` `user:<id>`, label `@<username>`, and a credential `{"auth":"oauth","access","refresh","expiry",...}` with `refresh_after` ten minutes before the 2 h expiry. `RefreshCredential` renews it; `invalid_grant` is `UNAUTHENTICATED`, so the orchestrator marks the connection `needs_reauth`. `Disconnect` revokes the token at `/oauth/revoke` (best effort). Form credentials have no `auth` field and keep `PRIVATE-TOKEN`.
+With `GITLAB_CLIENT_ID` and a resolvable `GITLAB_CLIENT_SECRET_REF`, `GetCapabilities` reports `supports_oauth_connect`; otherwise `BeginConnect` is `FAILED_PRECONDITION`. `BeginConnect` returns `/oauth/authorize` with scope `api`. `CompleteConnect` with the callback query trades the code at `/oauth/token`, reads `GET /user` with the Bearer token and returns `external_id` `user:<id>`, label `@<username>`, and a credential `{"auth":"oauth","access","refresh","expiry",...}` with `refresh_after` ten minutes before the 2 h expiry. `RefreshCredential` renews it; `invalid_grant` (or a credential without refresh token) is `UNAUTHENTICATED`, so the orchestrator marks the connection `needs_reauth`; a refresh while OAuth is not configured (lost client id or secret) is `UNAVAILABLE` and retried. Without `expires_in` the token is assumed to live 2 h. The callback must carry `state`. `Disconnect` revokes the token at `/oauth/revoke` (best effort). Form credentials have no `auth` field and keep `PRIVATE-TOKEN`.
+
+Changing the orchestrator's public URL changes the redirect URI: register the new one in the GitLab application and re-consent.
 
 With OAuth Orchivio acts as the consenting user: that user is the bot, and its own notes are ignored. Consent with a technical user, not a person.
 
