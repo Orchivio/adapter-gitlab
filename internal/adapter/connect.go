@@ -28,7 +28,7 @@ type credential struct {
 	ID          int64     `json:"id,omitempty"`
 	Kind        string    `json:"kind,omitempty"` // "group" or "project"
 	Token       string    `json:"token,omitempty"`
-	Auth        string    `json:"auth,omitempty"` // "" (token) or "oauth"
+	Auth        string    `json:"auth,omitempty"` // "" or "token" (token), or "oauth"
 	Access      string    `json:"access,omitempty"`
 	Refresh     string    `json:"refresh,omitempty"`
 	Expiry      time.Time `json:"expiry,omitzero"`
@@ -94,7 +94,7 @@ func validCredential(cred credential) bool {
 	if cred.Auth == authOAuth {
 		return cred.Access != ""
 	}
-	return cred.Auth == "" && cred.Token != "" && ValidPath(cred.Path)
+	return (cred.Auth == "" || cred.Auth == authToken) && cred.Token != "" && ValidPath(cred.Path)
 }
 
 // pick returns the connection with the longest path prefix covering repo,

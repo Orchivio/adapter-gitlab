@@ -18,6 +18,7 @@ import (
 
 const (
 	authOAuth  = "oauth"
+	authToken  = "token" // same as a missing auth, per spec
 	oauthScope = "api"
 	// refreshMargin renews the 2 h access token well before it expires.
 	refreshMargin = 10 * time.Minute

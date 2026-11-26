@@ -175,3 +175,15 @@ func TestGitLabWebhookMalformedReceivingCredentialIsInvalidArgument(t *testing.T
 		t.Fatalf("HandleWebhook = %v; want InvalidArgument", err)
 	}
 }
+
+func TestGitLabExplicitTokenAuthEqualsMissing(t *testing.T) {
+	s := newServer(t, "https://gitlab.example.test")
+	cred := credentialOf(t, credential{Path: "g", ID: 9, Kind: "group", Auth: "token", Token: fakeToken, BotID: 5, BotUsername: "orchivio-bot"})
+	req := &pb.HandleWebhookRequest{Credential: cred, Secret: webhookSecret, Headers: map[string]string{"x-gitlab-token": webhookSecret}, Body: validHook()}
+
+	resp, err := s.HandleWebhook(t.Context(), req)
+
+	if err != nil || len(resp.GetEvents()) != 1 {
+		t.Fatalf("auth token credential = %v, %v; want the event", resp, err)
+	}
+}
