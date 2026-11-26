@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -127,6 +128,9 @@ func (s *Server) CompleteConnect(ctx context.Context, req *pb.CompleteConnectReq
 		return nil, status.Error(codes.Unavailable, "GitLab did not return the token's user")
 	}
 	c.cred.BotID, c.cred.BotUsername = me.ID, me.Username
+	if err := c.checkAPIScope(ctx); err != nil {
+		return nil, err
+	}
 
 	if err := c.resolve(ctx, path); err != nil {
 		return nil, err
@@ -147,6 +151,23 @@ func (s *Server) CompleteConnect(ctx context.Context, req *pb.CompleteConnectReq
 		Label:      c.cred.Path,
 		ExternalId: c.cred.Kind + ":" + strconv.FormatInt(c.cred.ID, 10),
 	}, nil
+}
+
+// checkAPIScope refuses a token without the api scope. Personal, group and
+// project access tokens report their scopes at /personal_access_tokens/self
+// on recent GitLab; where that endpoint is missing (404) the check is skipped.
+func (c conn) checkAPIScope(ctx context.Context) error {
+	var self struct{ Scopes []string }
+	err := c.request(ctx, http.MethodGet, "/personal_access_tokens/self", nil, nil, &self)
+	switch {
+	case errors.Is(err, apiError(http.StatusNotFound)):
+		return nil
+	case err != nil:
+		return grpcError(err)
+	case !slices.Contains(self.Scopes, "api"):
+		return status.Error(codes.InvalidArgument, "field token: api scope required")
+	}
+	return nil
 }
 
 // resolve finds path as a group, else as a project, and fills the
