@@ -33,15 +33,16 @@ const (
 )
 
 // cursorKey keeps read state per connection and repo. The connection is
-// named by a hash of its credential: tenants may share a bot user, and must
-// not share what they have seen.
+// named by a hash of its credential (an OAuth user by its external id, which
+// survives token refresh): tenants may share a bot user, and must not share
+// what they have seen.
 type cursorKey struct {
 	cred [sha256.Size]byte
 	repo string
 }
 
 func newCursorKey(c conn, repo string) cursorKey {
-	return cursorKey{sha256.Sum256([]byte(c.cred.Token + "\x00" + c.cred.Path)), repo}
+	return cursorKey{sha256.Sum256([]byte(c.cred.Token + "\x00" + c.cred.Path + "\x00" + c.externalID())), repo}
 }
 
 type pollCursor struct {

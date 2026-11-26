@@ -1,6 +1,6 @@
 # Orchivio GitLab adapter
 
-A standalone `plugin.v1` code host adapter for GitLab Self-Managed and GitLab.com. Run one process per GitLab instance. Tenants connect their own groups or projects through a form. The adapter opens merge requests, polls merge request comments, and issues short-lived project access tokens for clone and push.
+A standalone `plugin.v1` code host adapter for GitLab Self-Managed and GitLab.com. Run one process per GitLab instance. Tenants connect their own groups or projects through a form, or a user through OAuth. The adapter opens merge requests, polls merge request comments, and issues short-lived project access tokens for clone and push.
 
 ## Configuration
 
@@ -9,19 +9,29 @@ A standalone `plugin.v1` code host adapter for GitLab Self-Managed and GitLab.co
 | `GITLAB_URL` | Required. The GitLab base URL, including any context path, e.g. `https://gitlab.com` |
 | `GITLAB_POLL_INTERVAL` | How often merge request notes are polled, default `30s` |
 | `ORCHIVIO_GRPC_ADDR` | The gRPC listen address, default `127.0.0.1:7401` |
+| `GITLAB_CLIENT_ID` | Optional. Application ID of an OAuth application on this instance (scope `api`, redirect URI `<orchestrator>/oauth/callback/gitlab`). Enables OAuth connect |
+| `GITLAB_CLIENT_SECRET_REF` | The application secret as a secret reference (`env://NAME` or `file:///path`); required when `GITLAB_CLIENT_ID` is set |
 
 The process holds no tenant secrets. Each call brings the tenant's connections from the orchestrator.
 
 ## Connecting a tenant
 
-The adapter has no OAuth flow, so `BeginConnect` returns `Unimplemented`. `GetCapabilities` lists the form fields:
+Tenants connect by form or, when the OAuth application is configured, by OAuth. `GetCapabilities` lists the form fields:
 
 - `path` (required): a group or project path, e.g. `acme` or `acme/backend/api`
 - `token` (required, secret): a group, project or personal access token with scope `api` and the Maintainer role on that path
 
 `CompleteConnect` checks the token with `GET /user`. It then looks up the path as a group, or else as a project, and requires the token's user to have at least Maintainer access (level 40). The result has `external_id` `group:<id>` or `project:<id>`, and the label is the full path. That user is the bot: `@<username>` in a comment sets `mentions_bot`, and the poller drops the bot's own notes.
 
-A tenant can have any number of connections. For each repo the adapter uses the connection with the longest matching path prefix.
+### OAuth
+
+With `GITLAB_CLIENT_ID` and a resolvable `GITLAB_CLIENT_SECRET_REF`, `GetCapabilities` reports `supports_oauth_connect`; otherwise `BeginConnect` is `FAILED_PRECONDITION`. `BeginConnect` returns `/oauth/authorize` with scope `api`. `CompleteConnect` with the callback query trades the code at `/oauth/token`, reads `GET /user` with the Bearer token and returns `external_id` `user:<id>`, label `@<username>`, and a credential `{"auth":"oauth","access","refresh","expiry",...}` with `refresh_after` ten minutes before the 2 h expiry. `RefreshCredential` renews it; `invalid_grant` is `UNAUTHENTICATED`, so the orchestrator marks the connection `needs_reauth`. `Disconnect` revokes the token at `/oauth/revoke` (best effort). Form credentials have no `auth` field and keep `PRIVATE-TOKEN`.
+
+With OAuth Orchivio acts as the consenting user: that user is the bot, and its own notes are ignored. Consent with a technical user, not a person.
+
+A user connection covers every project on which the user has at least Maintainer access; `CheckAccess` checks that per project with the same member lookup as the form connect.
+
+A tenant can have any number of connections. For each repo the adapter uses the connection with the longest matching path prefix; only when no group or project connection matches does it use the (first) OAuth user connection. An explicit path is the narrower, deliberate choice.
 
 ## Clone and push tokens
 

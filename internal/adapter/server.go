@@ -22,6 +22,9 @@ import (
 type Config struct {
 	URL          string
 	PollInterval time.Duration
+	// ClientID and ClientSecret are the instance's OAuth application; OAuth
+	// connect is offered only when both are set.
+	ClientID, ClientSecret string
 }
 
 type Server struct {
@@ -29,10 +32,12 @@ type Server struct {
 	http     *http.Client
 	base     *url.URL
 	interval time.Duration
-	now      func() time.Time
-	after    func(time.Duration) <-chan time.Time
-	ctx      context.Context
-	cancel   context.CancelFunc
+	// clientID and clientSecret are the OAuth app; empty disables OAuth connect.
+	clientID, clientSecret string
+	now                    func() time.Time
+	after                  func(time.Duration) <-chan time.Time
+	ctx                    context.Context
+	cancel                 context.CancelFunc
 
 	mu      sync.Mutex
 	cursors map[cursorKey]*pollCursor // read state per connection bot and repo
@@ -63,7 +68,8 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Server{http: client, base: base, interval: cfg.PollInterval, now: time.Now, after: time.After,
+	return &Server{http: client, base: base, interval: cfg.PollInterval, clientID: cfg.ClientID, clientSecret: cfg.ClientSecret,
+		now: time.Now, after: time.After,
 		ctx: ctx, cancel: cancel, cursors: make(map[cursorKey]*pollCursor)}, nil
 }
 
@@ -71,7 +77,8 @@ func New(cfg Config) (*Server, error) {
 func (s *Server) Close() { s.cancel() }
 
 func (s *Server) GetCapabilities(context.Context, *pb.GetCapabilitiesRequest) (*pb.Capabilities, error) {
-	return &pb.Capabilities{AdapterName: "gitlab", ContractVersion: "plugin.v1", SupportsReviewEvents: true, SupportsWebhooks: true, ConnectFields: connectFields}, nil
+	return &pb.Capabilities{AdapterName: "gitlab", ContractVersion: "plugin.v1", SupportsReviewEvents: true, SupportsWebhooks: true,
+		SupportsOauthConnect: s.oauthEnabled(), ConnectFields: connectFields}, nil
 }
 
 func projectPath(repo string) string { return "/projects/" + url.PathEscape(repo) }
@@ -110,11 +117,11 @@ func (s *Server) CheckAccess(ctx context.Context, req *pb.CheckAccessRequest) (*
 	for _, repo := range req.GetItems() {
 		c, err := pick(conns, repo)
 		if err == nil {
-			err = c.request(ctx, http.MethodGet, projectPath(repo), nil, nil, nil)
+			err = c.checkRepo(ctx, repo)
 		}
 		switch {
 		case err == nil:
-		case status.Code(err) == codes.FailedPrecondition || status.Code(err) == codes.InvalidArgument,
+		case status.Code(err) == codes.FailedPrecondition || status.Code(err) == codes.InvalidArgument || status.Code(err) == codes.PermissionDenied,
 			errors.Is(err, apiError(http.StatusNotFound)), errors.Is(err, apiError(http.StatusForbidden)):
 			resp.Denied = append(resp.Denied, repo)
 		default:
@@ -122,4 +129,15 @@ func (s *Server) CheckAccess(ctx context.Context, req *pb.CheckAccessRequest) (*
 		}
 	}
 	return resp, nil
+}
+
+// checkRepo requires repo to be visible to the connection. A group or project
+// connection proved Maintainer at connect time; an OAuth user connection
+// covers only projects where the user is Maintainer, checked here.
+func (c conn) checkRepo(ctx context.Context, repo string) error {
+	var project struct{ ID int64 }
+	if err := c.request(ctx, http.MethodGet, projectPath(repo), nil, nil, &project); err != nil || !c.isUser() {
+		return err
+	}
+	return c.requireMaintainer(ctx, "project", project.ID, repo)
 }

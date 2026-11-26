@@ -139,7 +139,7 @@ func TestFormOnlyConnectionLifecycle(t *testing.T) {
 	refreshed, refreshErr := s.RefreshCredential(t.Context(), &pb.RefreshCredentialRequest{Credential: cred})
 	_, disconnectErr := s.Disconnect(t.Context(), &pb.DisconnectRequest{Credential: cred})
 
-	if status.Code(beginErr) != codes.Unimplemented {
+	if status.Code(beginErr) != codes.FailedPrecondition {
 		t.Errorf("BeginConnect = %v", beginErr)
 	}
 	if refreshErr != nil || string(refreshed.GetData()) != string(cred.GetData()) {
