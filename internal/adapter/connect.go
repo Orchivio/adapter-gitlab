@@ -53,6 +53,9 @@ func (c conn) covers(repo string) bool {
 	return repo == c.cred.Path || strings.HasPrefix(repo, c.cred.Path+"/")
 }
 
+// externalID names the connected group or project, e.g. group:42.
+func (c conn) externalID() string { return c.cred.Kind + ":" + strconv.FormatInt(c.cred.ID, 10) }
+
 // connections decodes stored credentials; errors never echo their data.
 func (s *Server) connections(creds []*pb.Credential) ([]conn, error) {
 	if len(creds) == 0 {
@@ -149,7 +152,7 @@ func (s *Server) CompleteConnect(ctx context.Context, req *pb.CompleteConnectReq
 	return &pb.CompleteConnectResponse{
 		Credential: &pb.Credential{Data: data},
 		Label:      c.cred.Path,
-		ExternalId: c.cred.Kind + ":" + strconv.FormatInt(c.cred.ID, 10),
+		ExternalId: c.externalID(),
 	}, nil
 }
 

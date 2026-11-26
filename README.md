@@ -30,6 +30,11 @@ A tenant can have any number of connections. For each repo the adapter uses the 
 ## Review comments
 
 `StreamEvents` polls each requested repo for open merge requests whose source branch starts with `orchivio/` and whose source project is the repo itself, so forks are skipped. It then reads their notes since the cursor, with a two-minute overlap, and dedups by `note:<id>`. System notes and the bot's own notes are dropped. If one repo fails, the error is logged and the other repos keep streaming.
+The orchestrator may pass `poll_interval_seconds` (slower polling while webhooks arrive); 0 keeps `GITLAB_POLL_INTERVAL`.
+
+### Webhooks (optional)
+
+Create a webhook secret for the connection in the orchestrator (`POST …/connections/{id}/webhook` returns URL and secret). In GitLab, add a project or group webhook with that URL, the secret as *Secret token* and the trigger *Comments*. `HandleWebhook` compares `X-Gitlab-Token` with the secret in constant time; a mismatch, a missing header or an empty secret is `UNAUTHENTICATED`. A note becomes the same event polling would emit (`note:<id>`, same filters: open MR on an `orchivio/` branch of the same project, no system or bot notes, project inside the connection's path), so the orchestrator dedups. Everything else is acknowledged without events. Polling continues as the fallback.
 
 ## Network
 

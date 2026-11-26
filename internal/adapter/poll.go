@@ -107,6 +107,10 @@ func (s *Server) StreamEvents(req *pb.StreamCodeHostEventsRequest, stream pb.Cod
 	if len(targets) == 0 {
 		return status.Error(codes.FailedPrecondition, "no GitLab connection covers the requested repos")
 	}
+	interval := s.interval
+	if seconds := req.GetPollIntervalSeconds(); seconds > 0 {
+		interval = time.Duration(seconds) * time.Second
+	}
 	ctx, cancel := context.WithCancel(stream.Context())
 	defer cancel()
 	stop := context.AfterFunc(s.ctx, cancel)
@@ -123,7 +127,7 @@ func (s *Server) StreamEvents(req *pb.StreamCodeHostEventsRequest, stream pb.Cod
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-s.after(s.interval):
+		case <-s.after(interval):
 		}
 	}
 }
@@ -205,8 +209,7 @@ func (s *Server) fetch(ctx context.Context, t target, bots map[int64]bool, since
 	mention := mentionPattern(t.conn.cred.BotUsername)
 	var events []datedEvent
 	for _, mr := range mrs {
-		// Own branches only, and no forks: a fork's branch is not ours to push.
-		if !strings.HasPrefix(mr.SourceBranch, branchPrefix) || mr.SourceProjectID != mr.TargetProjectID || mr.IID <= 0 {
+		if !ownMR(mr) {
 			continue
 		}
 		notes, err := t.conn.notesSince(ctx, t.repo, mr.IID, since)
@@ -217,23 +220,40 @@ func (s *Server) fetch(ctx context.Context, t target, bots map[int64]bool, since
 			return nil, err
 		}
 		for _, n := range notes {
-			if n.System || bots[n.Author.ID] || n.UpdatedAt.Before(since) {
+			if n.UpdatedAt.Before(since) {
 				continue
 			}
-			if n.ID <= 0 || n.Author.ID <= 0 || n.Author.Username == "" {
-				slog.Warn("GitLab note skipped: incomplete", "repo", t.repo, "merge_request", mr.IID, "note", n.ID)
-				continue
+			if event := noteEvent(t.repo, mr, n, bots, mention); event != nil {
+				events = append(events, datedEvent{event, n.UpdatedAt})
 			}
-			events = append(events, datedEvent{&pb.CodeHostEvent{
-				ExternalId: "note:" + strconv.FormatInt(n.ID, 10), Kind: pb.CodeHostEvent_REVIEW_COMMENTED,
-				Repo: t.repo, Branch: mr.SourceBranch, PrUrl: mr.WebURL,
-				Actor: &pb.Actor{Id: strconv.FormatInt(n.Author.ID, 10), Username: n.Author.Username, Name: n.Author.Name},
-				Body:  redact.String(n.Body), MentionsBot: mention.MatchString(n.Body),
-			}, n.UpdatedAt})
 		}
 	}
 	slices.SortStableFunc(events, func(a, b datedEvent) int { return a.at.Compare(b.at) })
 	return events, nil
+}
+
+// ownMR keeps orchivio's own branches only, and no forks: a fork's branch is
+// not ours to push.
+func ownMR(mr mergeRequest) bool {
+	return strings.HasPrefix(mr.SourceBranch, branchPrefix) && mr.SourceProjectID == mr.TargetProjectID && mr.IID > 0
+}
+
+// noteEvent turns a note on one of our MRs into an event, for polling and
+// webhooks alike; system notes, the bots' own and incomplete ones give nil.
+func noteEvent(repo string, mr mergeRequest, n note, bots map[int64]bool, mention *regexp.Regexp) *pb.CodeHostEvent {
+	if n.System || bots[n.Author.ID] {
+		return nil
+	}
+	if n.ID <= 0 || n.Author.ID <= 0 || n.Author.Username == "" {
+		slog.Warn("GitLab note skipped: incomplete", "repo", repo, "merge_request", mr.IID, "note", n.ID)
+		return nil
+	}
+	return &pb.CodeHostEvent{
+		ExternalId: "note:" + strconv.FormatInt(n.ID, 10), Kind: pb.CodeHostEvent_REVIEW_COMMENTED,
+		Repo: repo, Branch: mr.SourceBranch, PrUrl: mr.WebURL,
+		Actor: &pb.Actor{Id: strconv.FormatInt(n.Author.ID, 10), Username: n.Author.Username, Name: n.Author.Name},
+		Body:  redact.String(n.Body), MentionsBot: mention.MatchString(n.Body),
+	}
 }
 
 // mergeRequestsSince reads the repo's open MRs newest first until a page
