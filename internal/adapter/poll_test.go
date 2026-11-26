@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
@@ -403,5 +404,39 @@ func TestPollPrunesCursorsOfEndedStreams(t *testing.T) {
 
 	if len(s.cursors) != 1 {
 		t.Fatalf("cursors = %v; want only g/q after g/p went unpolled for longer than %v", s.cursors, cursorTTL)
+	}
+}
+
+func TestPollRedactsSecretsInNotes(t *testing.T) {
+	f := newPollFake(t, "["+ourMR+"]", map[string]string{"7": humanNote(104, "key AKIAABCDEFGHIJKLMNOP leaked", recent)})
+	s := newServer(t, f.URL)
+
+	events := streamCycles(t, s, []string{"g/p"}, 1)
+
+	if len(events) != 1 || events[0].GetBody() != "key **** leaked" {
+		t.Fatalf("events = %v; want the secret masked", events)
+	}
+}
+
+func TestPollWindowFollowsAdvancingClock(t *testing.T) {
+	f := newPollFake(t, "[]", nil)
+	s := newServer(t, f.URL)
+	var calls atomic.Int32
+	s.now = func() time.Time { return fixedNow.Add(time.Duration(calls.Add(1)-1) * 5 * time.Minute) }
+
+	streamCycles(t, s, []string{"g/p"}, 3)
+
+	var afters []string
+	for _, uri := range f.requests() {
+		u, err := url.Parse(uri)
+		if err != nil {
+			t.Fatal(err)
+		}
+		afters = append(afters, u.Query().Get("updated_after"))
+	}
+	// poll 1 and 2 read from the stream start; poll 3 from poll 2's time minus the overlap
+	want := []string{"2026-11-26T10:00:00Z", "2026-11-26T10:00:00Z", "2026-11-26T10:03:00Z"}
+	if !reflect.DeepEqual(afters, want) {
+		t.Fatalf("updated_after = %v; want %v", afters, want)
 	}
 }
