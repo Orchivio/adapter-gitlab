@@ -19,7 +19,10 @@ import (
 	"github.com/orchivio/adapter-gitlab/internal/adapter"
 )
 
-const shutdownTimeout = 10 * time.Second
+const (
+	shutdownTimeout = 10 * time.Second
+	defaultGRPCAddr = "127.0.0.1:7401"
+)
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
@@ -65,7 +68,7 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	lis, err := net.Listen("tcp", env("ORCHIVIO_GRPC_ADDR", "127.0.0.1:7401"))
+	lis, err := net.Listen("tcp", env("ORCHIVIO_GRPC_ADDR", defaultGRPCAddr))
 	if err != nil {
 		return err
 	}
