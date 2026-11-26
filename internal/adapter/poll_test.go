@@ -440,3 +440,26 @@ func TestPollWindowFollowsAdvancingClock(t *testing.T) {
 		t.Fatalf("updated_after = %v; want %v", afters, want)
 	}
 }
+
+func TestPollResendsEventWhoseSendFailed(t *testing.T) {
+	f := newPollFake(t, "["+ourMR+"]", map[string]string{"7": humanNote(104, "hi", recent)})
+	s := newServer(t, f.URL)
+	c, err := s.connectionFor([]*pb.Credential{groupCredential(t, "g", fakeToken)}, "g/p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	broken := fmt.Errorf("client gone")
+	if err := s.poll(t.Context(), target{"g/p", c, true}, nil, fixedNow, func(*pb.CodeHostEvent) error { return broken }); err != broken {
+		t.Fatalf("first poll = %v; want the send error", err)
+	}
+	var ids []string
+
+	err = s.poll(t.Context(), target{"g/p", c, true}, nil, fixedNow.Add(30*time.Second), func(e *pb.CodeHostEvent) error {
+		ids = append(ids, e.GetExternalId())
+		return nil
+	})
+
+	if err != nil || !reflect.DeepEqual(ids, []string{"note:104"}) {
+		t.Fatalf("second poll = %v, events %v; want note:104 again", err, ids)
+	}
+}

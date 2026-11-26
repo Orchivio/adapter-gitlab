@@ -27,6 +27,8 @@ const (
 	maxPage      = 50 // stops a misbehaving server from paging forever
 	// cursorTTL drops the read state of a repo no stream polled for this long;
 	// a stream that reconnects sooner resumes where the old one stopped.
+	// After a longer gap the cursor starts at now: events from the gap are not
+	// replayed.
 	cursorTTL = time.Hour
 )
 
@@ -161,21 +163,21 @@ func (s *Server) poll(ctx context.Context, t target, bots map[int64]bool, now ti
 	}
 	for _, item := range events {
 		id := item.event.GetExternalId()
-		s.mu.Lock() // claim before sending, so a parallel stream of the same repo cannot send it too
+		s.mu.Lock()
 		_, seen := cur.seen[id]
-		if !seen {
-			cur.seen[id] = item.at
-		}
 		s.mu.Unlock()
 		if seen {
 			continue
 		}
+		// Marked only once delivered: a parallel stream of the same repo may send
+		// it too, which the orchestrator's inbound dedup absorbs; marking first
+		// could lose it when this send fails after the other stream skipped it.
 		if err := send(item.event); err != nil {
-			s.mu.Lock()
-			delete(cur.seen, id) // not delivered: the next poll sends it again
-			s.mu.Unlock()
 			return err
 		}
+		s.mu.Lock()
+		cur.seen[id] = item.at
+		s.mu.Unlock()
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
