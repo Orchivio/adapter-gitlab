@@ -247,3 +247,35 @@ func TestRevokeReportsOtherFailures(t *testing.T) {
 		t.Fatalf("revoke = %v; want Unavailable", err)
 	}
 }
+
+func TestIssueJustBeforeMidnightExpiresDayAfterTomorrow(t *testing.T) {
+	f := newTokenFake(t, "")
+	s := newServer(t, f.URL)
+	s.now = func() time.Time { return time.Date(2026, 11, 26, 23, 30, 0, 0, time.UTC) }
+
+	creds, err := issue(t, s, false)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.createdTokens()["1"].ExpiresAt; got != "2026-11-28" {
+		t.Fatalf("expires_at = %q; want 2026-11-28, a token minted at 23:30 must outlive midnight", got)
+	}
+	if want := time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC); !creds.GetExpiresAt().AsTime().Equal(want) {
+		t.Fatalf("ExpiresAt = %v; want %v", creds.GetExpiresAt().AsTime(), want)
+	}
+}
+
+func TestIssueAnHourBeforeMidnightExpiresTomorrow(t *testing.T) {
+	f := newTokenFake(t, "")
+	s := newServer(t, f.URL)
+	s.now = func() time.Time { return time.Date(2026, 11, 26, 23, 0, 0, 0, time.UTC) }
+
+	if _, err := issue(t, s, false); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := f.createdTokens()["1"].ExpiresAt; got != "2026-11-27" {
+		t.Fatalf("expires_at = %q; want 2026-11-27", got)
+	}
+}

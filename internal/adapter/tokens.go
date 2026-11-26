@@ -21,6 +21,7 @@ const (
 	developerAccess = 30
 	tokenName       = "orchivio"
 	cleanupTimeout  = 15 * time.Second
+	minTokenLife    = time.Hour
 )
 
 // issuedToken is one entry of credential_id: what revocation needs, no secret.
@@ -44,7 +45,8 @@ func decodeCredentialID(id string) ([]issuedToken, error) {
 }
 
 // IssueRepoCredentials creates one Developer project access token per repo,
-// valid until midnight UTC tomorrow. The credential_id carries the project
+// valid until the next midnight UTC, or the one after when less than
+// minTokenLife remains (GitLab only takes a date). The credential_id carries the project
 // and token ids, so revocation survives an adapter restart.
 func (s *Server) IssueRepoCredentials(ctx context.Context, req *pb.IssueRepoCredentialsRequest) (*pb.RepoCredentials, error) {
 	if len(req.GetRepos()) == 0 {
@@ -54,7 +56,11 @@ func (s *Server) IssueRepoCredentials(ctx context.Context, req *pb.IssueRepoCred
 	if err != nil {
 		return nil, err
 	}
-	expiry := s.now().UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
+	now := s.now().UTC()
+	expiry := now.Truncate(24 * time.Hour).Add(24 * time.Hour)
+	if expiry.Sub(now) < minTokenLife {
+		expiry = expiry.Add(24 * time.Hour)
+	}
 	scopes := []string{"read_repository"}
 	if req.GetWrite() {
 		scopes = append(scopes, "write_repository")
