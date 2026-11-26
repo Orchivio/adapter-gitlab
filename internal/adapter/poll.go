@@ -22,10 +22,8 @@ const (
 	// overlap covers clock skew between GitLab and the adapter and late writes.
 	overlap      = 2 * time.Minute
 	branchPrefix = "orchivio/"
-	// ponytail: one page of 100 MRs per repo per tick; follow X-Next-Page if
-	// a repo ever has more updated MRs within one window.
-	pageSize    = 100
-	maxNotePage = 50 // stops a misbehaving server from paging forever
+	pageSize     = 100
+	maxPage      = 50 // stops a misbehaving server from paging forever
 )
 
 // cursorKey keeps read state per connection bot and repo.
@@ -40,11 +38,12 @@ type pollCursor struct {
 }
 
 type mergeRequest struct {
-	IID             int64  `json:"iid"`
-	SourceBranch    string `json:"source_branch"`
-	SourceProjectID int64  `json:"source_project_id"`
-	TargetProjectID int64  `json:"target_project_id"`
-	WebURL          string `json:"web_url"`
+	IID             int64     `json:"iid"`
+	SourceBranch    string    `json:"source_branch"`
+	SourceProjectID int64     `json:"source_project_id"`
+	TargetProjectID int64     `json:"target_project_id"`
+	WebURL          string    `json:"web_url"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 type note struct {
@@ -178,10 +177,8 @@ type datedEvent struct {
 }
 
 func (s *Server) fetch(ctx context.Context, t target, bots map[int64]bool, since time.Time) ([]datedEvent, error) {
-	var mrs []mergeRequest
-	query := url.Values{"updated_after": {since.UTC().Format(time.RFC3339)}, "state": {"opened"},
-		"order_by": {"updated_at"}, "per_page": {strconv.Itoa(pageSize)}}
-	if err := t.conn.request(ctx, http.MethodGet, projectPath(t.repo)+"/merge_requests", query, nil, &mrs); err != nil {
+	mrs, err := t.conn.mergeRequestsSince(ctx, t.repo, since)
+	if err != nil {
 		return nil, err
 	}
 	mention := mentionPattern(t.conn.cred.BotUsername)
@@ -218,12 +215,32 @@ func (s *Server) fetch(ctx context.Context, t target, bots map[int64]bool, since
 	return events, nil
 }
 
+// mergeRequestsSince reads the repo's open MRs newest first until a page
+// reaches MRs updated before since.
+func (c conn) mergeRequestsSince(ctx context.Context, repo string, since time.Time) ([]mergeRequest, error) {
+	var all []mergeRequest
+	for page := 1; page <= maxPage; page++ {
+		var mrs []mergeRequest
+		query := url.Values{"updated_after": {since.UTC().Format(time.RFC3339)}, "state": {"opened"}, "order_by": {"updated_at"},
+			"sort": {"desc"}, "per_page": {strconv.Itoa(pageSize)}, "page": {strconv.Itoa(page)}}
+		if err := c.request(ctx, http.MethodGet, projectPath(repo)+"/merge_requests", query, nil, &mrs); err != nil {
+			return nil, err
+		}
+		all = append(all, mrs...)
+		if len(mrs) < pageSize || mrs[len(mrs)-1].UpdatedAt.Before(since) {
+			return all, nil
+		}
+	}
+	slog.Warn("GitLab merge request page cap reached, older merge requests skipped", "repo", repo)
+	return all, nil
+}
+
 // notesSince reads an MR's notes newest first until a page reaches notes
 // older than since; the caller sorts ascending.
 func (c conn) notesSince(ctx context.Context, repo string, iid int64, since time.Time) ([]note, error) {
 	path := projectPath(repo) + "/merge_requests/" + strconv.FormatInt(iid, 10) + "/notes"
 	var all []note
-	for page := 1; page <= maxNotePage; page++ {
+	for page := 1; page <= maxPage; page++ {
 		var notes []note
 		query := url.Values{"sort": {"desc"}, "order_by": {"updated_at"}, "per_page": {strconv.Itoa(pageSize)}, "page": {strconv.Itoa(page)}}
 		if err := c.request(ctx, http.MethodGet, path, query, nil, &notes); err != nil {

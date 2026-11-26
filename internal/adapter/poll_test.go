@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -97,6 +98,13 @@ type pollFake struct {
 
 func newPollFake(t *testing.T, mrs string, notes map[string]string) *pollFake {
 	t.Helper()
+	return newPollFakePages(t, []string{mrs}, notes)
+}
+
+// newPollFakePages is newPollFake with one merge request list per page; pages
+// beyond the list are empty.
+func newPollFakePages(t *testing.T, mrPages []string, notes map[string]string) *pollFake {
+	t.Helper()
 	f := &pollFake{}
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -108,7 +116,12 @@ func newPollFake(t *testing.T, mrs string, notes map[string]string) *pollFake {
 		case !strings.HasPrefix(path, prefix):
 			w.WriteHeader(http.StatusInternalServerError)
 		case path == prefix:
-			fmt.Fprint(w, mrs)
+			page, err := strconv.Atoi(r.URL.Query().Get("page"))
+			if err != nil || page < 1 || page > len(mrPages) {
+				fmt.Fprint(w, "[]")
+				return
+			}
+			fmt.Fprint(w, mrPages[page-1])
 		case strings.HasSuffix(path, "/notes"):
 			key := strings.Split(strings.TrimPrefix(path, prefix+"/"), "/")[0]
 			if page := r.URL.Query().Get("page"); page != "" && page != "1" {
@@ -173,7 +186,7 @@ func TestPollEmitsMentionOnMR(t *testing.T) {
 		t.Fatalf("events = %v", events)
 	}
 	wantRequests := []string{
-		"/api/v4/projects/g%2Fp/merge_requests?order_by=updated_at&per_page=100&state=opened&updated_after=2026-11-26T10%3A00%3A00Z",
+		"/api/v4/projects/g%2Fp/merge_requests?order_by=updated_at&page=1&per_page=100&sort=desc&state=opened&updated_after=2026-11-26T10%3A00%3A00Z",
 		"/api/v4/projects/g%2Fp/merge_requests/7/notes?order_by=updated_at&page=1&per_page=100&sort=desc",
 	}
 	if got := f.requests(); !reflect.DeepEqual(got, wantRequests) {
@@ -308,12 +321,52 @@ func TestNotePageCapLogsRepoAndMR(t *testing.T) {
 
 	notes, err := c.notesSince(t.Context(), "g/p", 7, fixedNow)
 
-	if err != nil || len(notes) != maxNotePage*pageSize || pages.Load() != maxNotePage {
+	if err != nil || len(notes) != maxPage*pageSize || pages.Load() != maxPage {
 		t.Fatalf("err=%v notes=%d pages=%d", err, len(notes), pages.Load())
 	}
 	got := logs.String()
 	if !strings.Contains(got, "level=WARN") || !strings.Contains(got, "repo=g/p") || !strings.Contains(got, "merge_request=7") ||
 		strings.Contains(got, "secret") || strings.Contains(got, fakeToken) {
 		t.Fatalf("log = %q", got)
+	}
+}
+
+// otherMRs returns count merge requests on foreign branches updated at stamp.
+func otherMRs(first, count int, stamp string) []string {
+	out := make([]string, count)
+	for i := range out {
+		out[i] = fmt.Sprintf(`{"iid":%d,"source_branch":"feature/%d","source_project_id":42,"target_project_id":42,"updated_at":%q}`,
+			first+i, first+i, stamp)
+	}
+	return out
+}
+
+func TestPollPagesMergeRequests(t *testing.T) {
+	ours := strings.Replace(ourMR, `"iid":7,`, `"iid":7,"updated_at":"`+recent+`",`, 1)
+	f := newPollFakePages(t, []string{
+		"[" + strings.Join(otherMRs(100, pageSize, recent), ",") + "]",
+		"[" + ours + "]",
+	}, map[string]string{"7": humanNote(104, "on page two", recent)})
+	s := newServer(t, f.URL)
+
+	events := streamCycles(t, s, []string{"g/p"}, 1)
+
+	if got := externalIDs(events); !reflect.DeepEqual(got, []string{"note:104"}) {
+		t.Fatalf("events = %v; want the note of the MR on page 2", got)
+	}
+}
+
+func TestPollStopsPagingMergeRequestsAtOlderOnes(t *testing.T) {
+	old := fixedNow.Add(-time.Hour).Format(time.RFC3339)
+	page := append(otherMRs(100, pageSize-1, recent), otherMRs(500, 1, old)...)
+	f := newPollFakePages(t, []string{"[" + strings.Join(page, ",") + "]", "[" + ourMR + "]"}, nil)
+	s := newServer(t, f.URL)
+
+	streamCycles(t, s, []string{"g/p"}, 1)
+
+	for _, uri := range f.requests() {
+		if strings.Contains(uri, "page=2") {
+			t.Fatalf("requests = %v; want no second page after an MR older than the window", f.requests())
+		}
 	}
 }
