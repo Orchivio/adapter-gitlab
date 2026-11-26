@@ -110,3 +110,27 @@ func TestPollIntervalOverride(t *testing.T) {
 		t.Fatalf("StreamEvents = %v, wait %v; want 5m", err, got)
 	}
 }
+
+func TestGitLabWebhookSkipsOtherConnectionsBot(t *testing.T) {
+	s := newServer(t, "https://gitlab.example.test")
+	group := groupCredential(t, "g", fakeToken)
+	project := credentialOf(t, credential{Path: "g/p", ID: 42, Kind: "project", Token: "glpat-other", BotID: 8, BotUsername: "project-bot"})
+	req := &pb.HandleWebhookRequest{Credential: group, Credentials: []*pb.Credential{group, project}, Secret: webhookSecret,
+		Headers: map[string]string{"x-gitlab-token": webhookSecret}, Body: noteHook(8, false, 42, "orchivio/abc-1-fix", "g/p")}
+
+	resp, err := s.HandleWebhook(t.Context(), req)
+
+	if err != nil || len(resp.GetEvents()) != 0 {
+		t.Fatalf("note by the project connection's bot = %v, %v; want no events", resp, err)
+	}
+}
+
+func TestGitLabWebhookInvalidJSONIsInvalidArgument(t *testing.T) {
+	s := newServer(t, "https://gitlab.example.test")
+
+	_, err := s.HandleWebhook(t.Context(), hookRequest(t, webhookSecret, map[string]string{"x-gitlab-token": webhookSecret}, []byte("{")))
+
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("HandleWebhook = %v; want InvalidArgument", err)
+	}
+}

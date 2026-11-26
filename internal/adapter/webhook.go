@@ -51,6 +51,18 @@ func (s *Server) HandleWebhook(_ context.Context, req *pb.HandleWebhookRequest) 
 		return nil, err
 	}
 	c := conns[0]
+	// All of the tenant's bots, as polling filters them: overlapping
+	// connections (group g, project g/p) must not echo each other's notes.
+	bots := map[int64]bool{c.cred.BotID: true}
+	if len(req.GetCredentials()) != 0 {
+		all, err := s.connections(req.GetCredentials())
+		if err != nil {
+			return nil, err
+		}
+		for _, other := range all {
+			bots[other.cred.BotID] = true
+		}
+	}
 	var msg noteWebhook
 	if json.Unmarshal(req.GetBody(), &msg) != nil {
 		return nil, status.Error(codes.InvalidArgument, "webhook body is not JSON")
@@ -65,7 +77,7 @@ func (s *Server) HandleWebhook(_ context.Context, req *pb.HandleWebhookRequest) 
 	}
 	n := note{ID: msg.Note.ID, Body: msg.Note.Body, System: msg.Note.System}
 	n.Author.ID, n.Author.Username, n.Author.Name = msg.User.ID, msg.User.Username, msg.User.Name
-	if event := noteEvent(repo, mr, n, map[int64]bool{c.cred.BotID: true}, mentionPattern(c.cred.BotUsername)); event != nil {
+	if event := noteEvent(repo, mr, n, bots, mentionPattern(c.cred.BotUsername)); event != nil {
 		resp.Events = []*pb.CodeHostEvent{event}
 	}
 	return resp, nil

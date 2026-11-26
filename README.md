@@ -34,7 +34,7 @@ The orchestrator may pass `poll_interval_seconds` (slower polling while webhooks
 
 ### Webhooks (optional)
 
-Create a webhook secret for the connection in the orchestrator (`POST …/connections/{id}/webhook` returns URL and secret). In GitLab, add a project or group webhook with that URL, the secret as *Secret token* and the trigger *Comments*. `HandleWebhook` compares `X-Gitlab-Token` with the secret in constant time; a mismatch, a missing header or an empty secret is `UNAUTHENTICATED`. A note becomes the same event polling would emit (`note:<id>`, same filters: open MR on an `orchivio/` branch of the same project, no system or bot notes, project inside the connection's path), so the orchestrator dedups. Everything else is acknowledged without events. Polling continues as the fallback.
+Create a webhook secret for the connection in the orchestrator (`POST …/connections/{id}/webhook` returns URL and secret). In GitLab, add a project or group webhook with that URL, the secret as *Secret token* and the trigger *Comments*. `HandleWebhook` compares `X-Gitlab-Token` with the secret in constant time; a mismatch, a missing header or an empty secret is `UNAUTHENTICATED`. A note becomes the same event polling would emit (`note:<id>`, same filters: open MR on an `orchivio/` branch of the same project, no system notes and no notes by the bot of any of the tenant's connections (`credentials`), project inside the connection's path), so the orchestrator dedups. Everything else is acknowledged without events. Polling continues as the fallback.
 
 ## Network
 
