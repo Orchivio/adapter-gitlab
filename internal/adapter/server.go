@@ -77,7 +77,7 @@ func New(cfg Config) (*Server, error) {
 func (s *Server) Close() { s.cancel() }
 
 func (s *Server) GetCapabilities(context.Context, *pb.GetCapabilitiesRequest) (*pb.Capabilities, error) {
-	return &pb.Capabilities{AdapterName: "gitlab", ContractVersion: "plugin.v1", SupportsReviewEvents: true, SupportsWebhooks: true,
+	return &pb.Capabilities{AdapterName: "gitlab", ContractVersion: "plugin.v1", SupportsReviewEvents: true, SupportsConnectionWebhooks: true,
 		SupportsOauthConnect: s.oauthEnabled(), ConnectFields: connectFields}, nil
 }
 

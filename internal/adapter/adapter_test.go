@@ -61,7 +61,7 @@ func TestNewRequiresURLAndInterval(t *testing.T) {
 func TestCapabilitiesListFormFields(t *testing.T) {
 	s := newServer(t, "https://gitlab.example.test")
 	caps, err := s.GetCapabilities(t.Context(), &pb.GetCapabilitiesRequest{})
-	if err != nil || caps.GetAdapterName() != "gitlab" || !caps.GetSupportsReviewEvents() || !caps.GetSupportsWebhooks() {
+	if err != nil || caps.GetAdapterName() != "gitlab" || !caps.GetSupportsReviewEvents() || !caps.GetSupportsConnectionWebhooks() || caps.GetSupportsAppWebhooks() {
 		t.Fatalf("caps = %v, %v", caps, err)
 	}
 	var got []string
