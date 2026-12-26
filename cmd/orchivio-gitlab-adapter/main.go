@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net"
 	"os"
@@ -12,12 +13,16 @@ import (
 	"time"
 
 	pb "github.com/orchivio/orchestrator/contract/gen/orchivio/plugin/v1"
+	"github.com/orchivio/orchestrator/contract/secretref"
 	"google.golang.org/grpc"
 
 	"github.com/orchivio/adapter-gitlab/internal/adapter"
 )
 
-const shutdownTimeout = 10 * time.Second
+const (
+	shutdownTimeout = 10 * time.Second
+	defaultGRPCAddr = "127.0.0.1:7401"
+)
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
@@ -34,18 +39,36 @@ func env(name, def string) string {
 	return def
 }
 
+// oauthSecret resolves GITLAB_CLIENT_SECRET_REF when GITLAB_CLIENT_ID is set;
+// without a client id, OAuth connect is off and the form remains.
+func oauthSecret(resolver secretref.Env) (string, error) {
+	if os.Getenv("GITLAB_CLIENT_ID") == "" {
+		return "", nil
+	}
+	secret, err := resolver.Resolve(os.Getenv("GITLAB_CLIENT_SECRET_REF"))
+	if err != nil {
+		return "", errors.New("GITLAB_CLIENT_SECRET_REF: " + err.Error())
+	}
+	return secret, nil
+}
+
 func run() error {
 	interval, err := time.ParseDuration(env("GITLAB_POLL_INTERVAL", "30s"))
 	if err != nil {
 		return err
 	}
-	srv, err := adapter.New(adapter.Config{URL: os.Getenv("GITLAB_URL"), PollInterval: interval})
+	clientSecret, err := oauthSecret(secretref.Env{Lookup: os.LookupEnv})
+	if err != nil {
+		return err
+	}
+	srv, err := adapter.New(adapter.Config{URL: os.Getenv("GITLAB_URL"), PollInterval: interval,
+		ClientID: os.Getenv("GITLAB_CLIENT_ID"), ClientSecret: clientSecret})
 	if err != nil {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	lis, err := net.Listen("tcp", env("ORCHIVIO_GRPC_ADDR", "127.0.0.1:7401"))
+	lis, err := net.Listen("tcp", env("ORCHIVIO_GRPC_ADDR", defaultGRPCAddr))
 	if err != nil {
 		return err
 	}

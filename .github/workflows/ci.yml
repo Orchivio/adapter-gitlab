@@ -29,6 +29,33 @@ jobs:
         run: go vet ./...
       - name: Test
         run: go test -race ./...
+      - name: Vet (conformance)
+        run: go vet -tags conformance ./...
+      - name: Test (conformance)
+        run: go test -race -tags conformance ./...
+
+  # Runs orchivio-conformance against the adapter built with its in-process
+  # fake (-tags conformance). Needs a released contract whose tool has the
+  # stable-external-id and webhook checks and -target-file; expected red
+  # until then (ruling R1).
+  conformance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      # Fetch and compile the tool before the adapter starts, so the run
+      # itself is quick.
+      - name: Fetch conformance tool
+        run: go run github.com/orchivio/orchestrator/contract/cmd/orchivio-conformance@main -h
+      - name: Build adapter with fake
+        run: go build -tags conformance -o adapter ./cmd/orchivio-gitlab-adapter
+      - name: Run conformance
+        run: |
+          ORCHIVIO_CONFORMANCE_FAKE=1 ./adapter > target.json &
+          for _ in $(seq 50); do [ -s target.json ] && break; sleep 0.2; done
+          go run github.com/orchivio/orchestrator/contract/cmd/orchivio-conformance@main -target-file target.json
 
   image:
     needs: test

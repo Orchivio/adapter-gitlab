@@ -14,8 +14,16 @@ import (
 )
 
 // gitlabConnectFake serves /user, a group "g" (id 9) and a project "g/p"
-// (id 42); the bot's role on both is accessLevel.
+// (id 42); the bot's role on both is accessLevel. The token's scopes endpoint
+// answers 404, like an older GitLab.
 func gitlabConnectFake(t *testing.T, accessLevel int) *httptest.Server {
+	t.Helper()
+	return gitlabConnectFakeWithScopes(t, accessLevel, "")
+}
+
+// gitlabConnectFakeWithScopes is gitlabConnectFake whose token reports scopes
+// (a JSON array) at /personal_access_tokens/self; "" answers 404, "403" 403.
+func gitlabConnectFakeWithScopes(t *testing.T, accessLevel int, scopes string) *httptest.Server {
 	t.Helper()
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("PRIVATE-TOKEN") != fakeToken {
@@ -34,6 +42,16 @@ func gitlabConnectFake(t *testing.T, accessLevel int) *httptest.Server {
 			fmt.Fprint(w, `{"id":42,"path_with_namespace":"g/p"}`)
 		case "/api/v4/groups/9/members/all/5", "/api/v4/projects/42/members/all/5":
 			fmt.Fprintf(w, `{"id":5,"access_level":%d}`, accessLevel)
+		case "/api/v4/personal_access_tokens/self":
+			switch scopes {
+			case "":
+				http.NotFound(w, r)
+				return
+			case "403":
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			fmt.Fprintf(w, `{"id":77,"scopes":%s}`, scopes)
 		default:
 			http.NotFound(w, r)
 		}
@@ -121,7 +139,7 @@ func TestFormOnlyConnectionLifecycle(t *testing.T) {
 	refreshed, refreshErr := s.RefreshCredential(t.Context(), &pb.RefreshCredentialRequest{Credential: cred})
 	_, disconnectErr := s.Disconnect(t.Context(), &pb.DisconnectRequest{Credential: cred})
 
-	if status.Code(beginErr) != codes.Unimplemented {
+	if status.Code(beginErr) != codes.FailedPrecondition {
 		t.Errorf("BeginConnect = %v", beginErr)
 	}
 	if refreshErr != nil || string(refreshed.GetData()) != string(cred.GetData()) {
@@ -129,5 +147,45 @@ func TestFormOnlyConnectionLifecycle(t *testing.T) {
 	}
 	if disconnectErr != nil {
 		t.Errorf("Disconnect = %v", disconnectErr)
+	}
+}
+
+func TestConnectRequiresAPIScope(t *testing.T) {
+	s := newServer(t, gitlabConnectFakeWithScopes(t, 40, `["read_api","read_repository"]`).URL)
+
+	_, err := connect(t, s, "g", fakeToken)
+
+	if status.Code(err) != codes.InvalidArgument || status.Convert(err).Message() != "field token: api scope required" {
+		t.Fatalf("CompleteConnect = %v; want InvalidArgument api scope required", err)
+	}
+}
+
+func TestConnectAcceptsAPIScope(t *testing.T) {
+	s := newServer(t, gitlabConnectFakeWithScopes(t, 40, `["api"]`).URL)
+
+	resp, err := connect(t, s, "g", fakeToken)
+
+	if err != nil || resp.GetExternalId() != "group:9" {
+		t.Fatalf("CompleteConnect = %v, %v", resp, err)
+	}
+}
+
+func TestConnectSkipsScopeCheckWithoutEndpoint(t *testing.T) {
+	s := newServer(t, gitlabConnectFake(t, 40).URL) // scopes endpoint 404s
+
+	resp, err := connect(t, s, "g", fakeToken)
+
+	if err != nil || resp.GetExternalId() != "group:9" {
+		t.Fatalf("CompleteConnect = %v, %v", resp, err)
+	}
+}
+
+func TestConnectScopeEndpointForbiddenMeansNoAPIScope(t *testing.T) {
+	s := newServer(t, gitlabConnectFakeWithScopes(t, 40, "403").URL)
+
+	_, err := connect(t, s, "g", fakeToken)
+
+	if status.Code(err) != codes.InvalidArgument || status.Convert(err).Message() != "field token: api scope required" {
+		t.Fatalf("CompleteConnect = %v; want InvalidArgument api scope required", err)
 	}
 }
