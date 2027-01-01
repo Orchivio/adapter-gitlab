@@ -47,7 +47,7 @@ var pathSegment = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
 
 // ValidPath reports whether path is a GitLab namespace or project path.
 func ValidPath(path string) bool {
-	for _, segment := range strings.Split(path, "/") {
+	for segment := range strings.SplitSeq(path, "/") {
 		if !pathSegment.MatchString(segment) {
 			return false
 		}

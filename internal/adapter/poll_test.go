@@ -124,7 +124,7 @@ func newPollFakePages(t *testing.T, mrPages []string, notes map[string]string) *
 			}
 			fmt.Fprint(w, mrPages[page-1])
 		case strings.HasSuffix(path, "/notes"):
-			key := strings.Split(strings.TrimPrefix(path, prefix+"/"), "/")[0]
+			key, _, _ := strings.Cut(strings.TrimPrefix(path, prefix+"/"), "/")
 			if page := r.URL.Query().Get("page"); page != "" && page != "1" {
 				key += "/" + page
 			}
