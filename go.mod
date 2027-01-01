@@ -1,8 +1,6 @@
 module github.com/orchivio/adapter-gitlab
 
-go 1.26.3
-
-toolchain go1.27.5
+go 1.27.5
 
 require (
 	github.com/orchivio/orchestrator/contract v0.5.0
